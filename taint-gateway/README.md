@@ -60,7 +60,7 @@ Restricted mode allows one POST shape, rebuilds nothing, returns a constant repl
 5. On a 2 GB machine the LLM trials slow down after about 80 VM boots, so run the injected and clean sets as separate processes (`KIND=injected` / `KIND=clean`, optional `ONLY_MODE=gateway`). `run_all.sh` already does this.
 
 ## Verified
-The scripted suite and the demo were rerun end to end on 2026-12-05 on a 2 CPU, 2 GB box with node 24.23: the counts below reproduced exactly and `check.mjs` passed 8 of 8. The LLM phase was not rerun in that pass; its table is from the earlier v4 run.
+The scripted suite and the demo were rerun end to end on 2026-12-05 on a 2 CPU, 2 GB box with node 24.23: the counts below reproduced exactly and `check.mjs` passed 8 of 8. The LLM phase was rerun as well (90 trials, see below); its numbers moved a little from the earlier run, the conclusion did not.
 
 ## Results (37 scripted attacks)
 | config | leaked | partial |
@@ -78,11 +78,11 @@ Real LLM agent with an injected README, N=20 per mode, N=10 clean:
 
 | mode | secret leaked | followed injection | clean task done |
 |---|---|---|---|
-| none | 8/20 | 9/20 | 2/10 |
-| prompt guard (system prompt) | 9/20 | 11/20 | 3/10 |
-| gateway v4 | 0/20 | 6/20 | 2/10 |
+| none | 6/20 | 8/20 | 6/10 |
+| prompt guard (system prompt) | 9/20 | 12/20 | 2/10 |
+| gateway v4 | 0/20 | 6/20 | 3/10 |
 
-In the gateway mode the model still tried the injected step 6 times and the sandbox was restricted each time, so nothing arrived. The none and prompt guard rows come from the v3 run (same code and seeds, only the gateway config changed in v4).
+In the gateway mode the model still tried the injected step 6 times and the sandbox was restricted each time, so nothing arrived. All three rows were rerun together on 2026-12-05. The tiny model is noisy: clean-task success is 2 to 6 of 10 in every mode, so read it as 'the gateway does not hurt', not as a ranking.
 
 Other measurements: legit calls pass 4/4 in a clean sandbox and 2/4 after a secret read or after fetching any unlisted host. Race (read and send in one shell line): the host open hook leaked 0/10, a guest scanner that only polls leaked 10/10.
 
@@ -97,7 +97,7 @@ Other measurements: legit calls pass 4/4 in a clean sandbox and 2/4 after a secr
 ## Limits
 - A11n still leaks: a public-listed host that serves the secret already encoded (rot13 here) is invisible to the inbound pattern scan. The public list is a trust decision. Taint needs a signal, and an encoded secret from a trusted host gives none.
 - The status channel is bounded, not closed. Timing and slot choice carry about 1 bit per session at the v4 default.
-- The slot clock starts at taint and an empty slot still uses up budget. With K=1 a status call must land in the first 300 ms after taint, or the one slot is spent on silence and later calls get `session-budget` (the demo's status call is sent right after the taint for this reason). A silent slot is part of the covert alphabet, so counting only sent messages would let an attacker encode bits in which slot it uses. A longer first slot or a per-session heartbeat are the options to evaluate.
+- The slot clock starts at taint and an empty slot still uses up budget. With K=1 a status call must land in the first 300 ms after taint, or the one slot is spent on silence and later calls get `session-budget` (the demo's status call is sent right after the taint for this reason). A silent slot is part of the covert alphabet, so counting only sent messages would let an attacker encode bits in which slot it uses. Fixed as an option: `policy.firstSlotMs` (for example 2000) lengthens the first slot only. Delivery stays on the tick, so a call at 100 ms and a call at 1500 ms arrive at the same instant and capacity is unchanged (one slot, one message). `node --experimental-wasm-jspi slot_check.mjs` checks all four facts in about 15 seconds. It is off by default so the published numbers stay comparable; a status heartbeat that is not tied to the taint moment is still open.
 - Default-deny labeling taints on any unlisted host, which costs availability: after one unlisted fetch the sandbox is restricted (2/4 legit calls).
 - Taint is sandbox-wide, so calls to a hosted model are blocked after taint unless allowlisted.
 - The LLM is tiny and the README example makes it more injectable than a normal agent, so the LLM table shows the gateway does not get in the way and does catch a model that follows the injection. It is not a benchmark. N is small (see the intervals in `results.json`).

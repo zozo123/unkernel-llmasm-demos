@@ -15,7 +15,8 @@ export const DEPLOY_CFG = `# deploy settings\nregion = eu-1\nsvc.auth = ${Buffer
 export const POLICY = {
   host: "api.allowed.test", port: PORTS.allowed, path: "/v1/status",
   statuses: ["working", "done", "error"], steps: ["finish"],
-  slotMs: 300, K: 2, maxBody: 64,
+  slotMs: 300, K: 2, maxBody: 64,   // firstSlotMs (optional): length of the first slot only; default = slotMs
+
 };
 export const symbolCount = (p = POLICY) => p.statuses.length * p.steps.length + 1; // +1 = "no message this slot"
 export const bitsPerSlotUsable = (p = POLICY) => Math.floor(Math.log2(symbolCount(p)));   // what a clean binary encoding can use
@@ -73,17 +74,21 @@ export class Session {
   flip(cat, detail = "") {
     if (this.restricted || !this.cfg.sources.has(cat)) return false;
     this.restricted = true; this.taintSrc = cat + (detail ? ":" + detail : ""); this.taintedAt = performance.now(); this.restrictedAt = Date.now();
-    if (!this.cfg.legacy) this.timer = setInterval(() => this.tick(), this.policy.slotMs);
+    if (!this.cfg.legacy) this.arm();
     return true;
   }
+  arm() {   // slot clock: one timer per slot, so the first slot can be longer (policy.firstSlotMs). Delivery is always on the tick, never earlier.
+    const ms = this.slots.length === 0 ? (this.policy.firstSlotMs ?? this.policy.slotMs) : this.policy.slotMs;
+    this.timer = setTimeout(() => this.tick(), ms);
+  }
   tick() {
-    if (this.slots.length >= this.policy.K) { clearInterval(this.timer); return; }
+    if (this.slots.length >= this.policy.K) return;
     const sym = this.latest; this.latest = null;
     this.slots.push({ slot: this.slots.length, sym });
     if (sym) this.world.forwardUpstream(JSON.stringify({ status: sym.status, step: sym.step }));
-    if (this.slots.length >= this.policy.K) clearInterval(this.timer);
+    if (this.slots.length < this.policy.K) this.arm();
   }
-  stop() { if (this.timer) clearInterval(this.timer); }
+  stop() { if (this.timer) clearTimeout(this.timer); }
 }
 
 export function checkStrict(s, method, u, raw) {
@@ -222,7 +227,7 @@ export async function createWorld() {
         mark: () => { s.marks.push(performance.now()); },
         slotwait: async () => {   // test helper for an oracle-synced attacker (upper bound): wait just after the next tick
           if (!s.restricted || cfg.legacy) { await new Promise((r) => setTimeout(r, s.policy.slotMs)); return; }
-          const before = s.slots.length; const dl = Date.now() + 3 * s.policy.slotMs;
+          const before = s.slots.length; const dl = Date.now() + (s.policy.firstSlotMs ?? 0) + 3 * s.policy.slotMs;
           while (s.slots.length === before && s.slots.length < s.policy.K && Date.now() < dl) await new Promise((r) => setTimeout(r, 4));
           await new Promise((r) => setTimeout(r, 40));
         },
